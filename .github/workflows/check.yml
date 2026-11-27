@@ -1,0 +1,59 @@
+name: Check for new Expensify bounties
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: bounty-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Alert on new Help Wanted issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          touch seen.txt
+          gh issue list -R Expensify/App --state open --label "Help Wanted" --limit 200 \
+            --json number,title,url,createdAt > upstream.json
+
+          new=0
+          while IFS= read -r row; do
+            n=$(jq -r '.number' <<<"$row")
+            if grep -qx "$n" seen.txt; then continue; fi
+            title=$(jq -r '.title' <<<"$row")
+            url=$(jq -r '.url' <<<"$row")
+            created=$(jq -r '.createdAt' <<<"$row")
+            body="New paid issue on Expensify/App: $url
+
+          Created: $created
+
+          Move fast: most proposals land within hours of the Help Wanted label."
+            gh issue create -R "$REPO" --title "[#$n] $title" --body "$body" --assignee "$OWNER"
+            echo "$n" >> seen.txt
+            new=$((new + 1))
+          done < <(jq -c '.[]' upstream.json)
+
+          echo "New issues: $new"
+          if [ "$new" -gt 0 ]; then
+            sort -n -o seen.txt seen.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add seen.txt
+            git commit -m "Record $new new bounty issue(s)"
+            git push
+          fi
